@@ -57,6 +57,7 @@ param(
     [string]$EnginePath,
     [string]$CommitScript,
     [string]$PauseFile,
+    [string]$LocksDir,
     [int]$MaxSkillsPerRun = 10,
     [string]$LogPath
 )
@@ -145,6 +146,9 @@ if (-not $CommitScript -or -not (Test-Path -LiteralPath $CommitScript)) {
 }
 
 if (-not $PauseFile -and $dshHome) { $PauseFile = Join-Path $dshHome 'vet\skill-auto-backup\PAUSE' }
+# 技能编辑锁目录（2026-12-01 用户裁定「同一个技能禁止两个会话同时修改」「不同技能允许并行」「不能把修改一半的技能自动提交」）：
+# 被锁的技能视为「正在编辑」，本轮不写回；其余技能照常处理 —— 这样不同技能能并行、被锁技能的中间态进不了仓库。
+if (-not $LocksDir -and $dshHome) { $LocksDir = Join-Path $dshHome 'vet\skill-auto-backup\locks' }
 if (-not $LogPath -and $dshHome) { $LogPath = Join-Path $dshHome ('vet\skill-auto-backup\auto-backup-' + (Get-Date -Format 'yyyyMMdd') + '.log') }
 if ($LogPath) {
     $logDir = Split-Path -Parent $LogPath
@@ -175,6 +179,55 @@ function Get-SkillFileMap {
         if ($files.Count -gt 0 -or (Test-Path -LiteralPath (Join-Path $dir.FullName 'SKILL.md'))) { $map[$skill] = $files }
     }
     return $map
+}
+
+# ---------- 技能编辑锁（2026-12-01 新护栏）----------
+# 锁由 skill-audit-ops 的 scripts/skill-edit-lock.ps1 维护，一个技能一个 <技能名>.lock。
+# 执行器只认「未过期」的锁：过期锁按已释放处理（否则一条崩溃的会话会让该技能永久入不了库），但记一条 LOCK-STALE 便于事后核对。
+function Get-ActiveLockedSkills {
+    param([string]$Dir)
+    $script:LockStaleMessages = @()
+    $set = @{}
+    if (-not $Dir -or -not (Test-Path -LiteralPath $Dir)) { return $set }
+    foreach ($f in @(Get-ChildItem -LiteralPath $Dir -File -Filter '*.lock' -ErrorAction SilentlyContinue)) {
+        $name = $f.BaseName
+        $obj = $null
+        try { $obj = ([System.IO.File]::ReadAllText($f.FullName, [System.Text.Encoding]::UTF8) | ConvertFrom-Json) } catch { $obj = $null }
+        if (-not $obj) {
+            $set[$name] = '（锁文件损坏、读不出归属，按锁定处理）'
+            continue
+        }
+        $ttl = 120
+        if ($obj.ttlMinutes) { try { $ttl = [int]$obj.ttlMinutes } catch { $ttl = 120 } }
+        $expired = $true
+        try {
+            $started = [datetimeoffset]::Parse([string]$obj.startedAt)
+            $ageMin = ([datetimeoffset]::Now - $started).TotalMinutes
+            $expired = ($ageMin -gt $ttl)
+            if ($expired) { $script:LockStaleMessages += ('    LOCK-STALE  ' + $name + '：锁已超 TTL（' + [int]$ageMin + ' 分钟 > ' + $ttl + '），按已释放处理；持有会话=' + $obj.sessionId) }
+        } catch {
+            $script:LockStaleMessages += ('    LOCK-STALE  ' + $name + '：锁的 startedAt 读不出，按已释放处理')
+        }
+        if (-not $expired) {
+            $desc = '（持有会话未知）'
+            if ($obj.sessionId) { $desc = '（持有会话=' + $obj.sessionId + '）' }
+            $set[$name] = $desc
+        }
+    }
+    return $set
+}
+
+# 审核前后比对用：两个技能文件映射是否逐文件一致
+function Test-SkillMapEqual {
+    param($A, $B)
+    if ($null -eq $A -and $null -eq $B) { return $true }
+    if ($null -eq $A -or $null -eq $B) { return $false }
+    if ($A.Count -ne $B.Count) { return $false }
+    foreach ($k in $A.Keys) {
+        if (-not $B.ContainsKey($k)) { return $false }
+        if ($A[$k] -ne $B[$k]) { return $false }
+    }
+    return $true
 }
 
 # ---------- 已登记归档的技能（2026-11-05 新增护栏，读备份仓 archived-skills.json）----------
@@ -376,6 +429,23 @@ function Invoke-OneRound {
         Write-Log ('SKIP-ARCHIVED 以下技能已登记归档（archived-skills.json），不写回仓库：' + ((@($script:SkippedArchived) | Sort-Object -Unique) -join ', '))
     }
     if ($changed.Count -eq 0) { Write-Log 'NO-CHANGE 两侧一致，无需备份'; $script:RoundResult = 'NO-CHANGE'; return }
+    # 技能编辑锁（2026-12-01）：正被会话编辑的技能不写回，其余技能照常处理
+    # —— 这样「不同技能并行修改」不被阻塞，而「修改一半的技能」在锁释放前进不了仓库。
+    $locked = Get-ActiveLockedSkills -Dir $LocksDir
+    foreach ($m in @($script:LockStaleMessages)) { if ($m) { Write-Log $m } }
+    if ($locked.Count -gt 0) {
+        $lockedChanged = @()
+        $freeChanged = @()
+        foreach ($s in $changed) {
+            if ($locked.ContainsKey($s)) { $lockedChanged += $s } else { $freeChanged += $s }
+        }
+        if ($lockedChanged.Count -gt 0) {
+            foreach ($s in $lockedChanged) { Write-Log ('    LOCKED-SKIP  ' + $s + $locked[$s]) }
+            Write-Log ('LOCKED-SKIP 以下技能正在被编辑（锁未释放），本轮不写回：' + ($lockedChanged -join ', '))
+            $changed = @($freeChanged)
+            if ($changed.Count -eq 0) { Write-Log '本轮差异技能全部处于编辑中，等锁释放后再处理'; $script:RoundResult = 'LOCKED-SKIP'; return }
+        }
+    }
     # 写回方向护栏（2026-11-13）：仓库版本 ≥ live 版本 → 不写回，绝不把仓库改旧
     $skippedVersion = @()
     $kept = @()
@@ -404,6 +474,8 @@ function Invoke-OneRound {
         Write-Log 'DRYRUN 只报告：将审核并（通过后）复制入库的技能如上；本轮不做任何写入'
         $script:RoundResult = 'DRYRUN'; return
     }
+    # 审核前快照（2026-12-01）：复制前复核，防「审核跑完到复制之间又被改」把未审核内容写进仓库
+    $preSnapshot = Get-SkillFileMap $LiveRoot
     $audit = Invoke-SkillAudit -Names $changed
     if (-not $audit) { Write-Log 'AUDIT-ERROR 审核没有返回结果，本轮跳过'; $script:RoundResult = 'AUDIT-ERROR'; return }
     if ($audit.FailCount -lt 0) {
@@ -417,12 +489,23 @@ function Invoke-OneRound {
         $script:RoundResult = 'AUDIT-FAIL'; return
     }
     Write-Log 'AUDIT-PASS 审核通过（fail 0），开始复制进备份仓'
+    # 复制前复核（2026-12-01）：审核通过后文件又被改过 → 跳过该技能，等下一轮重新审核
+    $postSnapshot = Get-SkillFileMap $LiveRoot
     $synced = @()
+    $stale = @()
     foreach ($s in $changed) {
+        if (-not (Test-SkillMapEqual $preSnapshot[$s] $postSnapshot[$s])) {
+            $stale += $s
+            Write-Log ('    AUDIT-STALE  ' + $s + '：审核通过后内容又被修改，本轮跳过（下一轮重新审核）')
+            continue
+        }
         if (Sync-SkillToRepo -Name $s) { $synced += $s; Write-Log ('    copied  skills/' + $s) }
         else { Write-Log ('    COPY-FAIL  skills/' + $s + '（robocopy 退出码异常，本轮跳过该技能）') }
     }
-    if ($synced.Count -eq 0) { Write-Log 'COPY-FAIL 没有任何技能复制成功，本轮不提交'; $script:RoundResult = 'COPY-FAIL'; return }
+    if ($synced.Count -eq 0) {
+        if ($stale.Count -gt 0) { Write-Log ('AUDIT-STALE 候选技能在审核后被修改，本轮不提交：' + ($stale -join ', ')); $script:RoundResult = 'AUDIT-STALE'; return }
+        Write-Log 'COPY-FAIL 没有任何技能复制成功，本轮不提交'; $script:RoundResult = 'COPY-FAIL'; return
+    }
     $paths = @($synced | ForEach-Object { 'skills/' + $_ })
     $msg = '技能自动备份：' + ($synced -join ', ') + '（本机自动通道：审核 fail 0 后入库）'
     $commitArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $CommitScript, '-Repo', $RepoRoot, '-Message', $msg, '-Paths', ($paths -join ','))

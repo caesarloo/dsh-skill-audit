@@ -3,6 +3,28 @@
 All notable changes to this package are documented in this file.
 本文件记录本包的重要变更。
 
+## [0.4.0] - 2026-12-01
+
+**Executor honors per-skill edit locks / 执行器按技能锁跳过，并在复制前复核内容**
+
+- Executor (`skill/scripts/auto-backup-skills.ps1`) gains three guards:
+  - `-LocksDir` (default `<DSH_HOME>\vet\skill-auto-backup\locks`). A skill held by an unexpired lock
+    (`<skill>.lock`, written by the `skill-audit-ops` skill's `skill-edit-lock.ps1`) is removed from
+    the change set **instead of aborting the whole round** — different skills still back up in
+    parallel, while an in-progress edit never lands in the repo.
+  - An expired lock is treated as released and logged as `LOCK-STALE`; a crashed session must not
+    block that skill from being backed up forever.
+  - Before copying, every candidate skill is re-hashed and dropped if its content changed after the
+    audit passed (`AUDIT-STALE`), closing the gap between "audit passed" and "copied into repo".
+- Verified with isolation fixtures: lock held → `LOCKED-SKIP` + the other skill still processed;
+  expired lock → `LOCK-STALE` + processed; no lock → both processed; content changed during audit →
+  both `AUDIT-STALE`, nothing committed.
+- 执行器新增三道护栏：按技能锁跳过（`LOCKED-SKIP`；锁由技能 `skill-audit-ops` 的
+  `skill-edit-lock.ps1` 维护，目录默认 `<DSH_HOME>\vet\skill-auto-backup\locks`，只跳过被锁的那个
+  技能，其余技能照常入库）、过期锁按已释放处理并记 `LOCK-STALE`（崩溃残留不得永久挡住入库）、
+  复制前重新哈希比对（审核通过后内容又被改则记 `AUDIT-STALE` 并跳过）。
+- 新增参数 `-LocksDir`；不传时按 `DSH_HOME` 推导，锁目录不存在时行为与 0.3.5 一致。
+
 ## [0.3.5] - 2026-11-13
 
 **Version read is no longer truncated / 版本读取不再截断，写回护栏不再漏技能**
