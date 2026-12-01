@@ -24,6 +24,19 @@ All notable changes to this package are documented in this file.
   技能，其余技能照常入库）、过期锁按已释放处理并记 `LOCK-STALE`（崩溃残留不得永久挡住入库）、
   复制前重新哈希比对（审核通过后内容又被改则记 `AUDIT-STALE` 并跳过）。
 - 新增参数 `-LocksDir`；不传时按 `DSH_HOME` 推导，锁目录不存在时行为与 0.3.5 一致。
+- `tools/post-execute` **BOM race fix**: the host writes UTF-8 **without** BOM, and the BOM-adding
+  plugin (`dsh-ps1-bom`) registers **after** this plugin on the same serial waterfall — so the first
+  audit always reported `S1` (missing BOM / PowerShell 5.1 parse failure) on a freshly written
+  `.ps1` file; three false alarms on 2026-12-01 alone. Now, when every failure of the first audit is
+  `S1` **and** points at the `.ps1`/`.psm1` file just written by this very call, the plugin re-audits
+  once after the downstream handlers have run (i.e. after the BOM was added) and reports/acts on that
+  result. Any non-`S1` finding keeps the old path, and a retry that still fails is reported as before.
+- BOM 竞态修复：宿主写入的 UTF-8 文本**不带** BOM，而补 BOM 的插件（`dsh-ps1-bom`）在同一个串行
+  waterfall 上注册在本插件**之后**，于是每次 write/edit 落 `.ps1` 后第一次审核必然报 `S1`（缺 BOM／
+  5.1 解析失败）——2026-12-01 一晚连中三次误报。现在：若首次审核的 fail **全部**是 `S1` 且都指向本次
+  调用刚写入的那个 `.ps1`/`.psm1`，则在下游 handler 跑完（BOM 已补）后**重审一次**，以重审结果上报并
+  决定是否自动备份；混入任何非 `S1` 的 fail 一律不走这条路，重审仍失败照常上报。纯函数
+  `isBomRaceCandidate` 已导出，smoke 新增 6 条断言覆盖。
 
 ## [0.3.5] - 2026-11-13
 

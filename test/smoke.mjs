@@ -23,7 +23,7 @@ import { fileURLToPath } from 'node:url'
 
 const pluginDist = process.env.SMOKE_PLUGIN_DIST ?? new URL('../dist/index.js', import.meta.url).href
 console.log(`plugin under test: ${pluginDist}`)
-const { apply, planAudit, parseReport, resolveEngine, resolveBundledSkillDir, registerFallbackSkill, rewriteEnginePaths } =
+const { apply, planAudit, isBomRaceCandidate, parseReport, resolveEngine, resolveBundledSkillDir, registerFallbackSkill, rewriteEnginePaths } =
   await import(pluginDist)
 
 const PS = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'
@@ -162,6 +162,49 @@ check(
   'shell writing into skills → full audit',
   planAudit('pwsh', { command: 'Set-Content C:\\x\\skills\\a\\SKILL.md x' }, skillsRoot)?.skills === null,
 )
+
+// BOM 竞态宽限（2026-12-01）：write/edit 落 .ps1 时文件无 BOM，补 BOM 的插件注册在本插件之后，
+// 首次审核必然只报 S1；判定只在「本次写入的就是 .ps1/.psm1 且所有 fail 都是 S1 且落在这个文件」时成立。
+console.log('--- 2b) isBomRaceCandidate (pure) ---')
+const ps1File = join(skillsRoot, 'demo-bad', 'scripts', 'nobom.ps1')
+const s1Report = {
+  fail: 2,
+  results: [
+    {
+      skill: 'demo-bad',
+      findings: [
+        { code: 'S1', level: 'fail', message: '脚本缺少 UTF-8 BOM', file: ps1File },
+        { code: 'S1', level: 'fail', message: '脚本解析失败', file: ps1File },
+      ],
+    },
+  ],
+}
+check('write 落 .ps1 且只报 S1 → BOM 竞态候选', isBomRaceCandidate('write', { file_path: ps1File }, s1Report) === true)
+check(
+  'write 落 .md → 不是候选',
+  isBomRaceCandidate('write', { file_path: join(skillsRoot, 'demo-warn', 'SKILL.md') }, s1Report) === false,
+)
+check(
+  'fail 里混入非 S1 → 不是候选',
+  isBomRaceCandidate('write', { file_path: ps1File }, {
+    fail: 2,
+    results: [{ skill: 'x', findings: [
+      { code: 'S1', level: 'fail', message: 'no bom', file: ps1File },
+      { code: 'V1', level: 'fail', message: 'version', file: ps1File },
+    ] }],
+  }) === false,
+)
+check(
+  'S1 落在别的文件 → 不是候选',
+  isBomRaceCandidate('write', { file_path: ps1File }, {
+    fail: 1,
+    results: [{ skill: 'x', findings: [
+      { code: 'S1', level: 'fail', message: 'no bom', file: join(skillsRoot, 'other', 'a.ps1') },
+    ] }],
+  }) === false,
+)
+check('无 fail → 不是候选', isBomRaceCandidate('write', { file_path: ps1File }, { fail: 0, results: [] }) === false)
+check('read 工具 → 不是候选', isBomRaceCandidate('read', { file_path: ps1File }, s1Report) === false)
 
 // 分层判定（2026-09-17）：用户态技能目录**只留引擎真源**（没有 SKILL.md），核心流程由包内运行时技能提供。
 // 于是"无 SKILL.md 的目录被改写"= 判据本身变了 → 必须全量重审；

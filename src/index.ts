@@ -416,6 +416,40 @@ export function planAudit(
   return { skills, scope: `${toolName} → 技能 ${skills.join(', ')}` }
 }
 
+/**
+ * 判定「首次审核的 fail 是否只是 BOM 竞态」（2026-12-01 修）。
+ *
+ * 背景：宿主 write/edit 落盘的 UTF-8 文本**不带 BOM**；补 BOM 的插件（dsh-ps1-bom）
+ * 与本插件同时挂在 `tools/post-execute`，而 waterfall 是串行、按注册顺序执行——补 BOM
+ * 的那家排在后面，于是本插件第一次审核必然看到「无 BOM ⇒ S1 fail（并伴随 5.1 解析失败）」，
+ * 属于时序假象而非内容问题（2026-12-01 一夜实测连中三次）。
+ *
+ * 判据刻意收紧：只有「本次写入的文件是 .ps1/.psm1」且「报告里所有 fail 都是 S1」
+ * 且「finding 带 file 时都落在这个文件上」才算候选，下游 handler 跑完后重审一次；
+ * 重审仍 fail 就照常上报。真正的脚本错误（非 S1）一律不走这条路径。
+ */
+export function isBomRaceCandidate(toolName: string, args: unknown, report: AuditReport): boolean {
+  const lower = toolName.toLowerCase()
+  if (!FILE_WRITE_TOOLS.has(lower)) return false
+  const rec = (args ?? {}) as Record<string, unknown>
+  const fp = typeof rec.file_path === 'string' ? rec.file_path : ''
+  if (!/\.(ps1|psm1)$/i.test(fp)) return false
+  const target = (isAbsolute(fp) ? fp : resolvePath(fp)).toLowerCase()
+  let sawFail = false
+  for (const r of report.results ?? []) {
+    for (const f of r.findings ?? []) {
+      if (f.level !== 'fail') continue
+      sawFail = true
+      if (f.code !== 'S1') return false
+      if (f.file) {
+        const ff = (isAbsolute(f.file) ? f.file : resolvePath(f.file)).toLowerCase()
+        if (ff !== target) return false
+      }
+    }
+  }
+  return sawFail
+}
+
 export function parseReport(text: string): AuditReport | null {
   const raw = text.trim()
   if (!raw) return null
@@ -806,19 +840,42 @@ export function apply(ctx: Context, config: SkillAuditConfig = {}): void {
           if (!plan) return await next()
 
           const run = await runAudit(plan.skills, exec?.signal)
-          const report = run.exitCode === -1 ? null : parseReport(run.stdout)
+          let report = run.exitCode === -1 ? null : parseReport(run.stdout)
           // 审核通过（报告可解析且 fail = 0）→ 去抖后自动备份；fail ≠ 0 一律不入库。
           // 必须 await：桌面端宿主会静默取消「工具调用返回时还没 await 完的子进程」，详见 scheduleAutoBackup。
           if (autoBackupEnabled && report && (report.fail ?? 0) === 0) {
             await scheduleAutoBackup(plan.scope)
           }
-          const context = report
+          let context = report
             ? await buildContextMessage(report, plan.scope, plan.skills === null)
             : undefined
 
           const downstream = (await next()) as
             | { kind?: string; additionalContexts?: unknown[] }
             | undefined
+
+          // BOM 竞态宽限（2026-12-01）：write/edit 落 .ps1 时文件没有 BOM，补 BOM 的插件
+          // 注册在本插件之后（waterfall 串行），所以第一次审核必然只报 S1（无 BOM / 解析失败）。
+          // 等下游 handler（含补 BOM 的那家）跑完后重审一次：通过则用新结果并据此决定是否备份；
+          // 仍 fail 就保留原报告照常上报。判据见 isBomRaceCandidate（只认本次写入的 .ps1 且全是 S1）。
+          if (report && (report.fail ?? 0) > 0 && isBomRaceCandidate(toolName, exec?.arguments, report)) {
+            const retry = await runAudit(plan.skills, undefined)
+            const retried = retry.exitCode === -1 ? null : parseReport(retry.stdout)
+            if (retried) {
+              try {
+                ctx.logger.info(
+                  `[tool-skill-audit] BOM-GRACE 下游 handler 跑完后重审（首次只报 S1）：fail ${retried.fail ?? 0}`,
+                )
+              } catch {
+                /* 日志失败不影响任何流程 */
+              }
+              report = retried
+              context = await buildContextMessage(report, plan.scope, plan.skills === null)
+              if (autoBackupEnabled && (retried.fail ?? 0) === 0) {
+                await scheduleAutoBackup(plan.scope)
+              }
+            }
+          }
           if (!context) return downstream
           const existing = Array.isArray(downstream?.additionalContexts)
             ? downstream.additionalContexts
