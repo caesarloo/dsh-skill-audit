@@ -31,7 +31,7 @@
 // 无条件注册会遮蔽它（硬约束，见 registerFallbackSkill）。
 // 引擎缺失时工具报明确错误、自动触发静默跳过（不打扰正常写文件）。
 
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join, resolve as resolvePath } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -432,10 +432,17 @@ export function isBomRaceCandidate(toolName: string, args: unknown, report: Audi
   const lower = toolName.toLowerCase()
   if (!FILE_WRITE_TOOLS.has(lower)) return false
   // 路径比较必须规范化：DSH 传进来的路径可能是正斜杠、引擎回的 file 是反斜杠；
-  // 键名也不止 file_path 一种（见 candidatePaths）。两处都对齐，否则判定永远 false。
+  // 键名也不止 file_path 一种（见 candidatePaths）；两个来源还可能一方是 8.3 短名
+  // （形如 <USER>~1）、一方是长名。三处都对齐，否则判定永远 false。
   const norm = (p: string): string => {
     const abs = isAbsolute(p) ? p : resolvePath(p)
-    return abs.replace(/[\\/]+/g, '\\').toLowerCase()
+    let real = abs
+    try {
+      real = realpathSync.native(abs)
+    } catch {
+      real = abs
+    }
+    return real.replace(/[\\/]+/g, '\\').toLowerCase()
   }
   const targets = candidatePaths(args)
     .filter((p) => /\.(ps1|psm1)$/i.test(p))

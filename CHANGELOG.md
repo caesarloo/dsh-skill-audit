@@ -12,13 +12,16 @@ All notable changes to this package are documented in this file.
   normalizing separators**, so a forward-slash path (or a different argument key) made the candidate
   test return false and the old "missing BOM" failure was still reported to the model. It now
   reuses `candidatePaths` (the same key set the audit planner uses) and normalizes both sides
-  (`/` → `\`, lower-case) before comparing.
+  (`realpath` → `/`→`\` → lower-case) before comparing — which covers forward/backward slashes,
+  alternate argument keys and Windows 8.3 short names.
 - 修复（0.4.0 发布并重启后立刻发现）：0.4.0 加的重审护栏实际**从未触发**——`isBomRaceCandidate`
   只读 `args.file_path`，且路径比较**没有规范化分隔符**，于是正斜杠路径或不同的参数键名会让判定
   返回 false，旧的「缺少 BOM」误报照旧出现。现改为复用 `candidatePaths`（与审核规划器同一套键名），
-  并在比较前把两侧统一成反斜杠小写。
+  并在比较前把两侧统一成「realpath → 反斜杠 → 小写」——覆盖正/反斜杠混用、不同参数键名与 Windows 8.3 短名。
 - New regression assertions: forward/backward-slash mixing and the `path` argument key both count
-  as candidates. 新增回归断言：正/反斜杠混用、参数键名为 `path` 均判为候选。
+  as candidates, plus an end-to-end handler case that simulates the downstream handler adding the
+  BOM and asserts the false failure is cleared. 新增回归断言：正/反斜杠混用、参数键名为 `path`
+  均判为候选；另加一条端到端 handler 用例（模拟下游补 BOM，断言误报被清除）。
 
 ## [0.4.0] - 2026-12-01
 

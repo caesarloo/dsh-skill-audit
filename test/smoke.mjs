@@ -287,6 +287,31 @@ check(
   JSON.stringify(out?.additionalContexts?.[0]?.source),
 )
 
+console.log('--- 6b) BOM race: retry after the downstream handler adds the BOM ---')
+// 2026-12-02 端到端回归：write 落 .ps1（无 BOM）→ 首次审核只报 S1 → 下游 handler（模拟 dsh-ps1-bom）
+// 补 BOM → 插件重审一次。旧逻辑在这里会把「未通过（fail 2）」注回给模型。
+const bomScriptDir = join(skillsRoot, 'demo-warn', 'scripts')
+mkdirSync(bomScriptDir, { recursive: true })
+const bomScript = join(bomScriptDir, 'bomrace.ps1')
+writeFileSync(bomScript, "# 无 BOM 中文测试\nWrite-Output '中文'\n")
+let bomNextCalls = 0
+out = await postExecute(
+  { name: 'write', arguments: { file_path: bomScript }, signal: exec.signal },
+  { content: [] },
+  async () => {
+    bomNextCalls++
+    const buf = readFileSync(bomScript)
+    if (!(buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf)) {
+      writeFileSync(bomScript, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), buf]))
+    }
+    return { kind: 'enter', additionalContexts: [] }
+  },
+)
+check('downstream handler ran exactly once', bomNextCalls === 1, `calls=${bomNextCalls}`)
+const bomCtx = JSON.stringify(out?.additionalContexts?.[0] ?? {})
+check('BOM race retry cleared the false failure', !bomCtx.includes('未通过'), bomCtx.slice(0, 240))
+rmSync(bomScript, { force: true })
+
 console.log('--- 7) post-execute: unrelated write stays silent ---')
 out = await postExecute(
   { name: 'write', arguments: { file_path: join(root, 'notes.md') }, signal: exec.signal },
