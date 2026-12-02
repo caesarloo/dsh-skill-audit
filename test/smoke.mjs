@@ -87,10 +87,14 @@ writeFileSync(auditScript, readFileSync(LIVE_AUDIT_SCRIPT))
 // ---------- fake cordis ctx ----------
 let tool
 let postExecute
+let preExecute
 const ctx = {
   tools: { register: (t) => { tool = t } },
   logger: { info: () => {}, warn: (m) => console.log(`[warn] ${m}`) },
-  on: (event, handler) => { if (event === 'tools/post-execute') postExecute = handler },
+  on: (event, handler) => {
+    if (event === 'tools/post-execute') postExecute = handler
+    if (event === 'tools/pre-execute') preExecute = handler
+  },
   subprocess: {
     spawn({ argv, cwd }) {
       const child = spawn(argv[0], argv.slice(1), { cwd, windowsHide: true })
@@ -110,7 +114,12 @@ const ctx = {
   },
 }
 
-apply(ctx, { skillsRoot, auditScript, powershell: PS })
+apply(ctx, {
+  skillsRoot,
+  auditScript,
+  powershell: PS,
+  editGuard: { locksDir: join(root, 'locks'), pauseFile: join(root, 'PAUSE') },
+})
 const exec = { signal: new AbortController().signal }
 const call = (args) => tool.execute(args, exec)
 const nextReturning = (value) => async () => value ?? { kind: 'enter', additionalContexts: [] }
@@ -311,6 +320,41 @@ check('downstream handler ran exactly once', bomNextCalls === 1, `calls=${bomNex
 const bomCtx = JSON.stringify(out?.additionalContexts?.[0] ?? {})
 check('BOM race retry cleared the false failure', !bomCtx.includes('未通过'), bomCtx.slice(0, 240))
 rmSync(bomScript, { force: true })
+
+console.log('--- 6c) edit guard: 会话级并发门（2026-12-02 并入） ---')
+const gLocksDir = join(root, 'locks')
+const gPause = join(root, 'PAUSE')
+mkdirSync(gLocksDir, { recursive: true })
+const GUARD_ME = 'session-smoke'
+const setLock = (skill, sid) =>
+  writeFileSync(join(gLocksDir, skill + '.lock'), JSON.stringify({ skill, sessionId: sid }), 'utf8')
+const clearLock = (skill) => rmSync(join(gLocksDir, skill + '.lock'), { force: true })
+let guardNext = 0
+const callGuard = async (exec) => {
+  guardNext = 0
+  return preExecute(exec, async () => {
+    guardNext++
+    return { kind: 'allow' }
+  })
+}
+const asMe = (exec) => ({ ...exec, agent: { session: { header: { id: GUARD_ME } } } })
+
+check('pre-execute 监听器已注册', typeof preExecute === 'function')
+let gd = await callGuard(asMe({ name: 'write', arguments: { file_path: join(skillsRoot, 'demo-warn', 'SKILL.md') } }))
+check('无人持锁时写技能目录被拒绝', gd.kind === 'deny' && guardNext === 0, JSON.stringify(gd))
+setLock('demo-warn', 'session-other')
+gd = await callGuard(asMe({ name: 'write', arguments: { file_path: join(skillsRoot, 'demo-warn', 'SKILL.md') } }))
+check('别的会话持锁时被拒绝且理由点名对方', gd.kind === 'deny' && String(gd.reason).includes('session-other'), JSON.stringify(gd))
+setLock('demo-warn', GUARD_ME)
+gd = await callGuard(asMe({ name: 'write', arguments: { file_path: join(skillsRoot, 'demo-warn', 'SKILL.md') } }))
+check('本会话持锁后放行', gd.kind === 'allow' && guardNext === 1, JSON.stringify(gd))
+gd = await callGuard(asMe({ name: 'write', arguments: { file_path: join(root, 'staging', 'x.md') } }))
+check('TMP/非技能路径不限制', gd.kind === 'allow')
+gd = await callGuard(asMe({ name: 'pwsh', arguments: { command: `Remove-Item -LiteralPath "${gPause}" -Force` } }))
+check('持锁时删 PAUSE 放行', gd.kind === 'allow')
+clearLock('demo-warn')
+gd = await callGuard(asMe({ name: 'pwsh', arguments: { command: `Remove-Item -LiteralPath "${gPause}" -Force` } }))
+check('无锁时删 PAUSE 被拒绝', gd.kind === 'deny')
 
 console.log('--- 7) post-execute: unrelated write stays silent ---')
 out = await postExecute(

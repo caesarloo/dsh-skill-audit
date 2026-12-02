@@ -3,6 +3,21 @@
 All notable changes to this package are documented in this file.
 本文件记录本包的重要变更。
 
+## [0.5.0] - 2026-12-02
+
+**Skills edit guard: tool-layer concurrency control / 技能编辑并发门：工具层硬拦**
+
+- 背景（2026-12-02 用户裁定）：并发约束**不靠** `AGENTS.md` 提示词控制，改由插件在工具层硬拦；边界＝在临时目录里改技能**不限制**，把改动挪进技能目录 / 删 `PAUSE` / 放锁这三类动作才受控。
+- 新增 `tools/pre-execute` 守卫（`src/edit-guard.ts`，配置项 `editGuard`）：
+  1. `write`/`edit` 等写工具，目标落在 `<skillsRoot>\<技能>\` 下 → 必须是**本会话**持有该技能编辑锁；
+  2. shell 命令含写操作且解析出技能路径 → 同上（防 `Copy-Item` / `robocopy` 绕过）；
+  3. 删除 `PAUSE` → 本会话必须**至少持有一把**技能锁；
+  4. 删除 `locks\<技能>.lock` → 只能删本会话自己的。
+- **为什么并入本插件**（而不是独立包或 config-git-backup）：执行器已经按同一批锁做 `LOCKED-SKIP` 跳过入库，把「编辑期不许写」放在同一插件里，锁的读写两侧同源，规则与实现不会各改各的。
+- 边界：脚本自身路径（`…\skills\<技能>\scripts\x.ps1`）不算写入目标；`%TEMP%` 路径完全放行；`2>&1` 不当写操作；用变量/相对路径拼出的目标不在检测范围；守卫自身异常 **fail-open**。
+- 会话标识取 `exec.agent.session.header.id`（宿主进程环境里没有 `DSH_SESSION_ID`，2026-12-02 用临时探测插件实测确认）。
+- 测试：smoke 新增 6c 组——无人持锁写技能目录被拒、他人持锁被拒且理由点名对方、本会话持锁放行、TMP 路径放行、删 `PAUSE` 需持锁。
+
 ## [0.4.1] - 2026-12-02
 
 **BOM-race retry actually fires / BOM 竞态重审真正生效**

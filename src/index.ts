@@ -39,6 +39,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 // 类型侧引入 subprocess 服务声明（扩展 Context.subprocess 类型；编译时擦除）
 import type {} from '@deepseek-ai/dsh-subprocess'
+import { evaluateEditGuard, sessionIdOf } from './edit-guard.js'
+import type { EditGuardConfig } from './edit-guard.js'
 
 // Plugin display name, shown in loader diagnostics.
 export const name = 'tool-skill-audit'
@@ -102,6 +104,12 @@ export interface SkillAuditConfig {
    * 配了对象即启用；`failure` 场景（fail ≠ 0）绝不入库。
    */
   autoBackup?: AutoBackupConfig | false
+  /**
+   * 技能编辑的**会话级并发门**（2026-12-02 用户裁定后并入本插件）。
+   * 配了对象即启用；`false` 关闭。规则：TMP 目录改不受限；写技能目录必须由本会话持该技能锁；
+   * 删 PAUSE 需至少持有一把技能锁；删锁文件只能删自己的。
+   */
+  editGuard?: EditGuardConfig | false
 }
 
 /**
@@ -508,6 +516,52 @@ export function apply(ctx: Context, config: SkillAuditConfig = {}): void {
   // 去抖合并用：被后一次调用合并掉的那一轮，通过它立刻返回（备份由后一次统一跑）。
   let autoBackupWaiting: (() => void) | null = null
   let autoBackupRunning = false
+
+  // ---------- 技能编辑并发门（2026-12-02 并入；与执行器的 LOCKED-SKIP 共用同一批锁） ----------
+  // 用户裁定：并发约束不靠 AGENTS.md 提示词控制，必须由插件在工具层硬拦；
+  // 边界＝TMP 目录改不限制，挪进技能目录 / 删 PAUSE / 放锁这三类动作才受控。
+  const editGuardCfg = config.editGuard === false || !config.editGuard ? null : config.editGuard
+  if (editGuardCfg && editGuardCfg.enabled !== false) {
+    const onGuard = (
+      ctx as unknown as {
+        on?: (event: string, handler: (...handlerArgs: unknown[]) => unknown) => unknown
+      }
+    ).on
+    if (typeof onGuard === 'function') {
+      const guardOpts = {
+        skillsRoot,
+        locksDir: editGuardCfg.locksDir ?? join(dshHome(), 'vet', 'skill-auto-backup', 'locks'),
+        pauseFile: editGuardCfg.pauseFile ?? join(dshHome(), 'vet', 'skill-auto-backup', 'PAUSE'),
+        failOpenWhenNoSession: editGuardCfg.failOpenWhenNoSession !== false,
+      }
+      onGuard('tools/pre-execute', async (...handlerArgs: unknown[]) => {
+        // waterfall 契约：(exec, next)。拒绝时**不能**调用 next。
+        const exec = handlerArgs[0] as { name?: string; arguments?: unknown } | undefined
+        const next = handlerArgs[1] as (() => Promise<unknown>) | undefined
+        try {
+          const decision = evaluateEditGuard(exec, { ...guardOpts, sessionId: sessionIdOf(exec) })
+          if (decision.kind === 'deny') {
+            try {
+              ctx.logger.info(`[tool-skill-audit] editGuard 拒绝 ${exec?.name}：${decision.reason}`)
+            } catch {
+              /* 日志失败不影响判定 */
+            }
+            return decision
+          }
+        } catch (e) {
+          // fail-open：守卫本身出错绝不阻塞正常工具
+          try {
+            ctx.logger.warn(
+              `[tool-skill-audit] editGuard 判定异常，按放行处理：${(e as Error)?.message ?? String(e)}`,
+            )
+          } catch {
+            /* 同上 */
+          }
+        }
+        return await next?.()
+      })
+    }
+  }
 
   const logAutoBackup = (level: 'info' | 'warn', message: string): void => {
     try {
