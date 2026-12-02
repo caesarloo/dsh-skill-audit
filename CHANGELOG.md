@@ -3,6 +3,15 @@
 All notable changes to this package are documented in this file.
 本文件记录本包的重要变更。
 
+## [0.5.1] - 2026-12-02
+
+**Edit guard: path matching switched to segment matching / 守卫路径匹配改为片段匹配（修变量路径漏判）**
+
+- 现象（0.5.0 装好后实测）：用 `Remove-Item -LiteralPath "$env:USERPROFILE\.dsh\vet\skill-auto-backup\PAUSE"` 删 PAUSE **没有被拦**——命令里是变量路径，而守卫按「完整根路径」比对，匹配不到就直接放行了。写技能目录同理（`Copy-Item x "$env:USERPROFILE\.dsh\skills\beta"` 也绕过）。
+- 修法：shell 命令里的技能路径改为按 `skills\<技能名>` **片段**识别（`write`/`edit` 工具仍按绝对路径判定，不受影响）；PAUSE 改为按 `skill-auto-backup\PAUSE` 片段识别；脚本自身路径（以 `.ps1` 等扩展名结尾）继续排除。
+- 回归：smoke 6c 组新增三条——变量路径删 PAUSE 被拒、变量路径写技能目录被拒、变量路径只读命令放行。
+- 版本 0.5.0 → 0.5.1（修 bug）。
+
 ## [0.5.0] - 2026-12-02
 
 **Skills edit guard: tool-layer concurrency control / 技能编辑并发门：工具层硬拦**

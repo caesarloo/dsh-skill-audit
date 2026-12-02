@@ -108,21 +108,22 @@ function skillOfPath(p: string, skillsRoot: string): string | null {
 
 /**
  * 从 shell 命令里解析「可能被写入的技能名」。
- * 排除以脚本扩展名结尾的 token（…\skills\<技能>\scripts\x.ps1 是脚本自身路径，不是写入目标），
- * 否则「调用技能自带脚本」会被误伤。用变量/相对路径拼出的目标不在检测范围内。
+ *
+ * 用 `skills\<技能名>` **片段**匹配，而不是匹配完整的 skills 根路径：日常命令几乎都用
+ * `$env:USERPROFILE\.dsh\skills\...` 这类变量拼路径，完整根路径根本匹配不到（2026-12-02 实测踩到：
+ * 守卫因此放行了删 PAUSE 的命令）。
+ *
+ * 以脚本扩展名结尾的 token（…\skills\<技能>\scripts\x.ps1）是脚本自身路径、不是写入目标，跳过。
  */
-function skillsInCommand(cmd: string, skillsRoot: string): string[] {
+function skillsInCommand(cmd: string): string[] {
   const flat = cmd.toLowerCase().replace(/\//g, '\\')
-  const r = norm(skillsRoot)
   const out = new Set<string>()
-  let i = 0
-  while ((i = flat.indexOf(r, i)) >= 0) {
-    const tail = flat.slice(i)
-    const tokenMatch = tail.match(/^[^\s'";|&]+/)
-    const token = tokenMatch ? tokenMatch[0] : ''
-    const seg = token.slice(r.length).split('\\').filter(Boolean)[0]
-    if (seg && !SCRIPT_EXT.test(token)) out.add(seg)
-    i += r.length
+  const re = /(?:^|\\)skills\\+([^\\\s'";|&]+)/gi
+  let m: RegExpExecArray | null
+  while ((m = re.exec(flat)) !== null) {
+    const token = flat.slice(m.index).match(/^[^\s'";|&]+/)?.[0] ?? ''
+    if (SCRIPT_EXT.test(token)) continue
+    if (m[1]) out.add(m[1])
   }
   return [...out]
 }
@@ -177,8 +178,10 @@ export function evaluateEditGuard(exec: unknown, opts: EditGuardOptions): GuardD
     if (!cmd) return allow
     const flat = cmd.toLowerCase().replace(/\//g, '\\')
 
-    // 删 PAUSE：要求本会话至少持有一把技能锁
-    if (DELETE_HINTS.test(cmd) && flat.includes(norm(pauseFile))) {
+    // 删 PAUSE：要求本会话至少持有一把技能锁。
+    // 同样按「目录名 + 文件名」片段匹配——命令里常用 $env:USERPROFILE 拼路径（2026-12-02 实测）。
+    const pauseTail = norm(pauseFile).split('\\').slice(-2).join('\\')
+    if (DELETE_HINTS.test(cmd) && (flat.includes(norm(pauseFile)) || flat.includes(pauseTail))) {
       if (!anyLockMine()) {
         return deny(
           '删除 PAUSE 需要本会话至少持有一把技能锁：正常收尾流程是「持锁 → 改 → 审核通过 → 提交 → 删 PAUSE → 放锁」，没有锁说明不在这个流程里。',
@@ -202,7 +205,7 @@ export function evaluateEditGuard(exec: unknown, opts: EditGuardOptions): GuardD
 
     // 写 skills 目录（防 Copy-Item / robocopy 绕过）
     if (WRITE_HINTS.test(cmd)) {
-      for (const skill of skillsInCommand(cmd, skillsRoot)) {
+      for (const skill of skillsInCommand(cmd)) {
         const holder = lockHolder(skill)
         if (holder !== sid) return deny(reasonNoLock(skill, holder))
       }

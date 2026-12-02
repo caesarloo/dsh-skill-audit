@@ -118,7 +118,7 @@ apply(ctx, {
   skillsRoot,
   auditScript,
   powershell: PS,
-  editGuard: { locksDir: join(root, 'locks'), pauseFile: join(root, 'PAUSE') },
+  editGuard: { locksDir: join(root, 'locks'), pauseFile: join(root, 'vet', 'skill-auto-backup', 'PAUSE') },
 })
 const exec = { signal: new AbortController().signal }
 const call = (args) => tool.execute(args, exec)
@@ -323,7 +323,7 @@ rmSync(bomScript, { force: true })
 
 console.log('--- 6c) edit guard: 会话级并发门（2026-12-02 并入） ---')
 const gLocksDir = join(root, 'locks')
-const gPause = join(root, 'PAUSE')
+const gPause = join(root, 'vet', 'skill-auto-backup', 'PAUSE')
 mkdirSync(gLocksDir, { recursive: true })
 const GUARD_ME = 'session-smoke'
 const setLock = (skill, sid) =>
@@ -355,6 +355,29 @@ check('持锁时删 PAUSE 放行', gd.kind === 'allow')
 clearLock('demo-warn')
 gd = await callGuard(asMe({ name: 'pwsh', arguments: { command: `Remove-Item -LiteralPath "${gPause}" -Force` } }))
 check('无锁时删 PAUSE 被拒绝', gd.kind === 'deny')
+
+// 2026-12-02 实测回归：日常命令用 $env:USERPROFILE 拼路径，按完整根路径匹配会漏（曾真的删掉 PAUSE）。
+gd = await callGuard(
+  asMe({
+    name: 'pwsh',
+    arguments: { command: 'Remove-Item -LiteralPath "$env:USERPROFILE\\.dsh\\vet\\skill-auto-backup\\PAUSE" -Force' },
+  }),
+)
+check('变量路径删 PAUSE 也被拒绝', gd.kind === 'deny', JSON.stringify(gd))
+gd = await callGuard(
+  asMe({
+    name: 'pwsh',
+    arguments: { command: 'Copy-Item -Recurse "C:\\tmp\\x" "$env:USERPROFILE\\.dsh\\skills\\beta" -Force' },
+  }),
+)
+check('变量路径写技能目录也被拒绝', gd.kind === 'deny', JSON.stringify(gd))
+gd = await callGuard(
+  asMe({
+    name: 'pwsh',
+    arguments: { command: 'Get-ChildItem "$env:USERPROFILE\\.dsh\\skills" | Select-Object -First 3' },
+  }),
+)
+check('变量路径只读命令放行', gd.kind === 'allow')
 
 console.log('--- 7) post-execute: unrelated write stays silent ---')
 out = await postExecute(
