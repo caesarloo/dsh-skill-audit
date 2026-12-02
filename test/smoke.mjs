@@ -379,6 +379,18 @@ gd = await callGuard(
 )
 check('变量路径只读命令放行', gd.kind === 'allow')
 
+// 2026-12-02 修正：它是安全门，默认启用（最初「配了才启用」，结果装上后没人配、门形同不存在）。
+let preDefault = null
+const ctxDefault = {
+  tools: { register() {} },
+  logger: { info() {}, warn() {}, debug() {} },
+  on: (event, handler) => {
+    if (event === 'tools/pre-execute') preDefault = handler
+  },
+}
+apply(ctxDefault, { skillsRoot, auditScript, powershell: PS })
+check('不传 editGuard 时默认启用（仍注册 pre-execute）', typeof preDefault === 'function')
+
 console.log('--- 7) post-execute: unrelated write stays silent ---')
 out = await postExecute(
   { name: 'write', arguments: { file_path: join(root, 'notes.md') }, signal: exec.signal },

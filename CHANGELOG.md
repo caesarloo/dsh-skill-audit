@@ -3,6 +3,15 @@
 All notable changes to this package are documented in this file.
 本文件记录本包的重要变更。
 
+## [0.5.2] - 2026-12-02
+
+**editGuard is on by default / 编辑并发门改为默认启用**
+
+- 问题：0.5.0/0.5.1 沿用了 `autoBackup` 的「配了才启用」，但两者性质不同——`autoBackup` 是可选项，`editGuard` 是**安全门**。结果装上后没人配置，门等于不存在（0.5.0 装好当天就因此完全不生效，是那次漏洞之一）。用户 2026-12-02 指出「为什么要配置，不能默认吗」。
+- 修法：**默认启用**；只有 `editGuard: false` 或 `editGuard: { enabled: false }` 才关闭。路径缺省按 `DSH_HOME` 推导，无需任何配置。
+- 回归：smoke 新增「不传 `editGuard` 时默认启用（仍注册 pre-execute）」。
+- 版本 0.5.1 → 0.5.2（行为修正，patch）。
+
 ## [0.5.1] - 2026-12-02
 
 **Edit guard: path matching switched to segment matching / 守卫路径匹配改为片段匹配（修变量路径漏判）**

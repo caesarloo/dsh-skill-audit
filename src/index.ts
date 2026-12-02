@@ -520,7 +520,11 @@ export function apply(ctx: Context, config: SkillAuditConfig = {}): void {
   // ---------- 技能编辑并发门（2026-12-02 并入；与执行器的 LOCKED-SKIP 共用同一批锁） ----------
   // 用户裁定：并发约束不靠 AGENTS.md 提示词控制，必须由插件在工具层硬拦；
   // 边界＝TMP 目录改不限制，挪进技能目录 / 删 PAUSE / 放锁这三类动作才受控。
-  const editGuardCfg = config.editGuard === false || !config.editGuard ? null : config.editGuard
+  //
+  // **默认启用**（2026-12-02 修正）：它是安全门，不是可选增强——装了就该拦。
+  // 关闭方式只有两种显式写法：`editGuard: false` 或 `editGuard: { enabled: false }`。
+  // （最初沿用 autoBackup 的「配了才启用」，结果装上后根本没人配、门形同不存在。）
+  const editGuardCfg = config.editGuard === false ? null : (config.editGuard ?? {})
   if (editGuardCfg && editGuardCfg.enabled !== false) {
     const onGuard = (
       ctx as unknown as {
