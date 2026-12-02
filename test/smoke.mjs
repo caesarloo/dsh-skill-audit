@@ -205,6 +205,13 @@ check(
 )
 check('无 fail → 不是候选', isBomRaceCandidate('write', { file_path: ps1File }, { fail: 0, results: [] }) === false)
 check('read 工具 → 不是候选', isBomRaceCandidate('read', { file_path: ps1File }, s1Report) === false)
+// 2026-12-02 实测回归：真实 exec.arguments 的路径形态与参数键名都不固定，
+// 判定必须规范化后比较（正/反斜杠混用、键名为 path），否则永远 false、误报照旧。
+check(
+  '正/反斜杠混用仍能匹配 → 候选',
+  isBomRaceCandidate('write', { file_path: ps1File.replace(/\\/g, '/') }, s1Report) === true,
+)
+check('参数键名为 path 时也能匹配 → 候选', isBomRaceCandidate('write', { path: ps1File }, s1Report) === true)
 
 // 分层判定（2026-09-17）：用户态技能目录**只留引擎真源**（没有 SKILL.md），核心流程由包内运行时技能提供。
 // 于是"无 SKILL.md 的目录被改写"= 判据本身变了 → 必须全量重审；

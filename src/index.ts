@@ -431,20 +431,24 @@ export function planAudit(
 export function isBomRaceCandidate(toolName: string, args: unknown, report: AuditReport): boolean {
   const lower = toolName.toLowerCase()
   if (!FILE_WRITE_TOOLS.has(lower)) return false
-  const rec = (args ?? {}) as Record<string, unknown>
-  const fp = typeof rec.file_path === 'string' ? rec.file_path : ''
-  if (!/\.(ps1|psm1)$/i.test(fp)) return false
-  const target = (isAbsolute(fp) ? fp : resolvePath(fp)).toLowerCase()
+  // 路径比较必须规范化：DSH 传进来的路径可能是正斜杠、引擎回的 file 是反斜杠；
+  // 键名也不止 file_path 一种（见 candidatePaths）。两处都对齐，否则判定永远 false。
+  const norm = (p: string): string => {
+    const abs = isAbsolute(p) ? p : resolvePath(p)
+    return abs.replace(/[\\/]+/g, '\\').toLowerCase()
+  }
+  const targets = candidatePaths(args)
+    .filter((p) => /\.(ps1|psm1)$/i.test(p))
+    .map(norm)
+  if (targets.length === 0) return false
+  const targetSet = new Set(targets)
   let sawFail = false
   for (const r of report.results ?? []) {
     for (const f of r.findings ?? []) {
       if (f.level !== 'fail') continue
       sawFail = true
       if (f.code !== 'S1') return false
-      if (f.file) {
-        const ff = (isAbsolute(f.file) ? f.file : resolvePath(f.file)).toLowerCase()
-        if (ff !== target) return false
-      }
+      if (f.file && !targetSet.has(norm(f.file))) return false
     }
   }
   return sawFail

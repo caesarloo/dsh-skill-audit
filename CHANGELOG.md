@@ -3,6 +3,23 @@
 All notable changes to this package are documented in this file.
 本文件记录本包的重要变更。
 
+## [0.4.1] - 2026-12-02
+
+**BOM-race retry actually fires / BOM 竞态重审真正生效**
+
+- Fix (found right after 0.4.0 shipped and the host was restarted): the guard added in 0.4.0 never
+  triggered — `isBomRaceCandidate` read only `args.file_path` and compared paths **without
+  normalizing separators**, so a forward-slash path (or a different argument key) made the candidate
+  test return false and the old "missing BOM" failure was still reported to the model. It now
+  reuses `candidatePaths` (the same key set the audit planner uses) and normalizes both sides
+  (`/` → `\`, lower-case) before comparing.
+- 修复（0.4.0 发布并重启后立刻发现）：0.4.0 加的重审护栏实际**从未触发**——`isBomRaceCandidate`
+  只读 `args.file_path`，且路径比较**没有规范化分隔符**，于是正斜杠路径或不同的参数键名会让判定
+  返回 false，旧的「缺少 BOM」误报照旧出现。现改为复用 `candidatePaths`（与审核规划器同一套键名），
+  并在比较前把两侧统一成反斜杠小写。
+- New regression assertions: forward/backward-slash mixing and the `path` argument key both count
+  as candidates. 新增回归断言：正/反斜杠混用、参数键名为 `path` 均判为候选。
+
 ## [0.4.0] - 2026-12-01
 
 **Executor honors per-skill edit locks / 执行器按技能锁跳过，并在复制前复核内容**
