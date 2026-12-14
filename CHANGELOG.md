@@ -3,6 +3,21 @@
 All notable changes to this package are documented in this file.
 本文件记录本包的重要变更。
 
+## [0.5.3] - 2026-12-13
+
+**Widen the `engines.dsh` upper bound for the 0.3.0 line / 放宽 `engines.dsh` 上界，覆盖 0.3.0 线**
+
+- 背景：`engines.dsh` 原为 `>=0.2.0-rc.2 <0.3.0`，上界不含 0.3.0 线。在 DSH `0.3.0-rc.1` 上目前
+  靠预发布号的宽松判定被放行，但 `0.3.0` **正式版**没有预发布后缀，`<0.3.0` 对它必然不成立——
+  正式版一发布，本插件会被拒载，技能审核与「审核通过自动入库」通道同时失效。
+- 修法：上界放宽为 `<0.4.0`，下限不变（`>=0.2.0-rc.2`）。不改业务代码、不改判据、
+  不改 `peerDependencies`（宿主优先看 `engines.dsh`）。`scripts/check-manifest.mjs` 的
+  「`engines.dsh` 非空」门禁照常通过。
+- 版本号 0.5.2 → 0.5.3（声明修正，patch）。
+- Background: the bound excluded the 0.3.0 line; a final `0.3.0` would be refused and take both
+  skill auditing and the auto-backup-on-pass channel offline. Bound is now `<0.4.0`.
+- 0.5.2 → 0.5.3 (declaration fix, patch).
+
 ## [0.5.2] - 2026-12-02
 
 **editGuard is on by default / 编辑并发门改为默认启用**
