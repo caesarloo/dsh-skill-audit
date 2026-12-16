@@ -653,6 +653,89 @@ console.log('--- 12b) version 判据 V1/V2 (real engine + throwaway git repo) --
   )
 }
 
+console.log('--- 12c) SS1/SS2 core syntax checks (real engine + bundled runtimes) ---')
+{
+  const syntaxRoot = join(root, 'syntax-skills-root')
+  const makeSkill = (name, files) => {
+    const dir = join(syntaxRoot, name)
+    mkdirSync(join(dir, 'scripts'), { recursive: true })
+    writeFileSync(
+      join(dir, 'SKILL.md'),
+      [
+        '---',
+        `name: ${name}`,
+        'description: "SS1/SS2 核心语法判据夹具：只用于审核引擎回归，不属于真实技能。"',
+        'whenToUse: "测试"',
+        'version: 1.0.0',
+        'last_updated: 2026-12-16',
+        '---',
+        '',
+        `# ${name}`,
+        '',
+      ].join('\n'),
+      'utf8',
+    )
+    for (const [rel, data] of Object.entries(files)) {
+      const target = join(dir, rel)
+      mkdirSync(join(target, '..'), { recursive: true })
+      writeFileSync(target, data)
+    }
+    return dir
+  }
+  const runSyntax = (skillName, env = process.env) => {
+    const r = spawnSync(
+      PS,
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', auditScript, '-SkillsRoot', syntaxRoot, '-Skill', skillName, '-Json', '-NoLog'],
+      { encoding: 'utf8', windowsHide: true, env },
+    )
+    return parseReport(r.stdout)
+  }
+  const findingsOf = (report) => report?.results?.[0]?.findings ?? []
+
+  const mixedDir = makeSkill('ss-mixed', {
+    'scripts/bad.mjs': 'export const broken = ;\n',
+    'scripts/bad.py': 'def broken(:\n    pass\n',
+    'scripts/bad-encoding.py': Buffer.from([0xff, 0xfe, 0x00, 0x61]),
+    'scripts/good.mjs': 'export const ok = 1\n',
+    'scripts/good.cjs': 'module.exports = 1\n',
+    'scripts/good.py': 'def ok():\n    return 1\n',
+    'scripts/ignored.ts': 'const broken: number = ;\n',
+    'scripts/notes.md': 'not code\n',
+    'scripts/node_modules/pkg/broken.js': 'export const = ;\n',
+    'scripts/__pycache__/broken.py': 'def broken(:\n',
+  })
+  const mixedReport = runSyntax('ss-mixed')
+  const mixedFindings = findingsOf(mixedReport)
+  const ss1 = mixedFindings.filter((f) => f.code === 'SS1')
+  const ss2 = mixedFindings.filter((f) => f.code === 'SS2')
+  check('SS1 reports a bad .mjs as fail', ss1.length === 1 && ss1[0].level === 'fail' && /bad\.mjs$/.test(ss1[0].file), JSON.stringify(ss1))
+  check('SS1 stays quiet for valid .mjs/.cjs', ss1.every((f) => !/good\.(mjs|cjs)$/.test(f.file)), JSON.stringify(ss1))
+  check('SS2 reports a bad .py syntax as fail', ss2.some((f) => f.level === 'fail' && /bad\.py$/.test(f.file)), JSON.stringify(ss2))
+  check('SS2 reports unreadable/encoding error as warn, not fail', ss2.some((f) => f.level === 'warn' && /bad-encoding\.py$/.test(f.file)), JSON.stringify(ss2))
+  check('SS2 stays quiet for valid .py', ss2.every((f) => !/good\.py$/.test(f.file)), JSON.stringify(ss2))
+  check(
+    'SS ignores .ts/.md, node_modules and __pycache__',
+    [...ss1, ...ss2].every((f) => !/ignored\.ts$|notes\.md$|node_modules|__pycache__/.test(f.file)),
+    JSON.stringify([...ss1, ...ss2]),
+  )
+  check('script count includes JS/Python checked by SS', mixedReport?.results?.[0]?.scripts === 6, JSON.stringify(mixedReport?.results?.[0]?.scripts))
+  makeSkill('ss-clean', { 'scripts/good.py': 'value = 1\n', 'scripts/good.mjs': 'export const ok = 2\n' })
+  const cleanDir = join(syntaxRoot, 'ss-clean')
+  const cleanFindings = findingsOf(runSyntax('ss-clean'))
+  check('SS emits nothing for clean JS/Python', cleanFindings.every((f) => f.code !== 'SS1' && f.code !== 'SS2'), JSON.stringify(cleanFindings))
+  check('ast.parse does not create __pycache__ in the skill', !existsSync(join(cleanDir, 'scripts', '__pycache__')))
+
+  makeSkill('ss-no-runtime', { 'scripts/bad.mjs': 'export const broken = ;\n', 'scripts/bad.py': 'def broken(:\n' })
+  const emptyHome = join(root, 'empty-dsh-home')
+  mkdirSync(emptyHome, { recursive: true })
+  const noRuntimeFindings = findingsOf(runSyntax('ss-no-runtime', { ...process.env, DSH_HOME: emptyHome }))
+  check(
+    'missing bundled interpreters make SS silent (never false fail)',
+    noRuntimeFindings.every((f) => f.code !== 'SS1' && f.code !== 'SS2') && noRuntimeFindings.every((f) => f.level !== 'fail'),
+    JSON.stringify(noRuntimeFindings),
+  )
+}
+
 console.log('--- 13) apply() reports which engine won ---')
 {
   const logs = []

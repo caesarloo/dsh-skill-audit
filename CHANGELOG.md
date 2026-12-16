@@ -3,6 +3,17 @@
 All notable changes to this package are documented in this file.
 本文件记录本包的重要变更。
 
+## [0.6.0] - 2026-12-16
+
+**Built-in SS1/SS2 syntax checks for `.js`/`.mjs`/`.cjs`/`.py` scripts / 核心引擎内置非 PowerShell 脚本语法审核**
+
+- 缺口：审核引擎原有 S1 只覆盖 `.ps1`；技能 `scripts/` 下的 `.js`/`.mjs`/`.cjs`/`.py` 语法写坏也能通过并被自动入库。泛用判据从 `skill-audit-ops` 的本机 `audit_extension` 正式迁入本包，真源只剩一处。
+- **SS1 → fail**：`scripts/` 下 `.js`/`.mjs`/`.cjs` 用 DSH 捆绑 node 做 `--check`；解析失败记 fail。
+- **SS2 → fail / warn**：`scripts/` 下 `.py` 用 DSH 捆绑 python 的 `ast.parse`（不生成 `__pycache__`）；语法错记 fail，读不出/编码异常等非语法原因只记 warn。
+- 边界：只扫技能的 `scripts/`；跳过 `node_modules`/`__pycache__`/`.git` 与超过 512 KB 的文件；`.ps1` 仍只由 S1 判。解释器现场在 `$DSH_HOME/dsh-runtimes`（再回落用户家目录 `.dsh`）查找，取不到就不判、绝不误报；探针写系统临时目录、用完即删。审核结果里的脚本计数现在包含 S1 与 SS 判据实际检查的文件。
+- 验证：`test/smoke.mjs` 新增真实引擎夹具覆盖 SS1 fail、SS2 fail、SS2 warn、干净文件不报、忽略目录/扩展名不报、解释器缺失时沉默、不生成 `__pycache__`；`npm test` 全过。版本 0.5.3 → 0.6.0（新增一整块审核能力，minor）；包内技能文档 `skill-audit` 1.1.3 → 1.2.0。
+- The old S1 rule only covered PowerShell. JS-family and Python scripts are now checked in-core with the bundled interpreters, with the same conservative boundaries (no interpreter → skip; only `scripts/`; no build artifacts). The temporary `skill-audit-ops` local extension can be removed after this release is installed.
+
 ## [0.5.3] - 2026-12-13
 
 **Widen the `engines.dsh` upper bound for the 0.3.0 line / 放宽 `engines.dsh` 上界，覆盖 0.3.0 线**

@@ -10,7 +10,7 @@ A DeepSeek Harness plugin that **audits your skills the moment they change**: af
 
 ### What it does
 
-The audit rules live in the `skill-audit` skill's engine: frontmatter contract (`name` / `description` / `whenToUse` / `version`), script usability (UTF-8 BOM + parseable by Windows PowerShell 5.1), `SKILL.md` reference integrity, credential leakage, machine-specific paths and dangerous command patterns.
+The audit rules live in the `skill-audit` skill's engine: frontmatter contract (`name` / `description` / `whenToUse` / `version`), script usability (UTF-8 BOM + parseable by Windows PowerShell 5.1), JavaScript/Python syntax checks for files under `scripts/` (SS1/SS2, using the bundled interpreters when available), `SKILL.md` reference integrity, credential leakage, machine-specific paths and dangerous command patterns.
 
 - **Automatic** — audits after skill files are written or edited, and after a bulk restore / backup (any tool invoked with `mode: 'restore'` or `mode: 'backup'`);
 - **Speaks only when there is something to act on** — findings are injected as context only when `fail` / `warn` exist; a clean run stays silent and just writes a log;
@@ -146,7 +146,7 @@ MIT
 
 ### 功能
 
-审核规则由 `skill-audit` 技能的引擎执行，包含：frontmatter 契约（`name` / `description` / `whenToUse` / `version`）、技能内脚本的可用性（UTF-8 BOM + Windows PowerShell 5.1 可解析）、`SKILL.md` 引用完整性、凭据泄漏、机器专属路径与危险命令模式。
+审核规则由 `skill-audit` 技能的引擎执行，包含：frontmatter 契约（`name` / `description` / `whenToUse` / `version`）、技能内脚本的可用性（PowerShell 的 UTF-8 BOM + Windows PowerShell 5.1 可解析；`scripts/` 下 `.js`/`.mjs`/`.cjs` 的 `node --check` 与 `.py` 的 `ast.parse`）、`SKILL.md` 引用完整性、凭据泄漏、机器专属路径与危险命令模式。
 
 - **自动** —— 技能文件被写入 / 编辑之后，或任何整批 restore / backup（以 `mode: 'restore'` 或 `mode: 'backup'` 调用的工具）之后自动审核；
 - **有发现才提示** —— 只在存在 `fail` / `warn` 时把结论作为上下文回传给模型；全部通过时保持安静，只写审核日志；

@@ -16,6 +16,12 @@
       S1  脚本可用性：技能内所有 .ps1 必须是 UTF-8 with BOM，且能被
           PowerShell 5.1 解析（errs=0）—— 无 BOM 的中文脚本在 5.1 下按 GBK
           解码会解析失败                                              → fail
+      SS1 非 PowerShell 脚本语法：scripts/ 下的 .js/.mjs/.cjs 用 DSH 捆绑 node
+          做 --check；解析失败                                        → fail
+      SS2 非 PowerShell 脚本语法：scripts/ 下的 .py 用 DSH 捆绑 python 的
+          ast.parse；语法错误 → fail，读不出／编码异常 → warn（不算技能的错）
+          SS1/SS2 只在能找到捆绑解释器时判；跳过 node_modules/__pycache__/.git
+          与超过 512 KB 的文件；.ps1 仍只由 S1 判，不重复罚
       R1  引用完整性：SKILL.md 里 `scripts/xxx.ps1` 这类相对路径引用必须真实存在；
           子目录在而文件缺 = fail（真断裂）；引用落在**别的技能**里 = warn（跨技能引用，
           应改为点名技能名 + related_skills）；都不在 = warn（运行时生成/外部来源）。
@@ -351,7 +357,7 @@ function New-Finding {
 # —— 例外豁免（audit:ignore 标记）——
 # 这不是"放宽判据"：判据强度一律不变（真断裂依旧 fail），只是让**技能自己就地声明**某条判据不适用。
 # 形式（写在 SKILL.md 里）：<!-- audit:ignore <代码> <目标> <理由，至少 8 字符> -->
-#   代码：F1 / F2 / F3 / S1 / R1 / R2 / V1 / V2 / E1 / M1 / X1 / X2 / X3 之一，或 *（全部）
+    #   代码：F1 / F2 / F3 / S1 / SS1 / SS2 / R1 / R2 / V1 / V2 / E1 / M1 / X1 / X2 / X3 之一，或 *（全部）
 #         （V1 是 fail 级——fail 一律不可豁免，见 Test-Waived；列出只为说明形态）
 #   目标：R1 用相对引用（references/core.md，斜杠两种写法等价）；其它代码用文件名（SKILL.md 或脚本名）
 # 为什么要它：skill-audit §五 早已要求"误报就在技能正文写明例外与理由"，但此前写了并不生效——
@@ -387,6 +393,29 @@ function Test-Waived {
         if ($w.target -and $w.target -eq $t) { return $true }
     }
     return $false
+}
+
+# —— SS1/SS2：DSH 捆绑解释器查找（2026-12-16 从 skill-audit-ops 的 audit_extension 正式迁入）——
+# 只按环境变量/用户家目录找 dsh-runtimes 下的捆绑解释器，不写死路径、不装软件。
+# 取不到解释器就不判（环境缺失不是技能的错）；找不到时 SS 判据完全沉默。
+function Resolve-AuditDshHome {
+    if ($env:DSH_HOME -and (Test-Path -LiteralPath $env:DSH_HOME)) { return $env:DSH_HOME }
+    foreach ($h in @($env:USERPROFILE, $HOME)) {
+        if ($h) { $p = Join-Path $h '.dsh'; if (Test-Path -LiteralPath $p) { return $p } }
+    }
+    return $null
+}
+function Resolve-AuditBundledExe {
+    param([string]$Sub)   # 'node\bin\node.exe' 或 'python\python.exe'
+    $dsh = Resolve-AuditDshHome
+    if (-not $dsh) { return $null }
+    $rt = Join-Path $dsh 'dsh-runtimes'
+    if (-not (Test-Path -LiteralPath $rt)) { return $null }
+    foreach ($c in @(Get-ChildItem -LiteralPath $rt -Directory -ErrorAction SilentlyContinue)) {
+        $p = Join-Path $c.FullName (Join-Path 'dependencies' $Sub)
+        if (Test-Path -LiteralPath $p) { return $p }
+    }
+    return $null
 }
 
 function Invoke-SkillAudit {
@@ -500,6 +529,73 @@ function Invoke-SkillAudit {
         $errCount = Test-PsParse $f.FullName
         if ($errCount -gt 0) {
             [void]$findings.Add((New-Finding 'S1' 'fail' "脚本解析失败（$errCount 个错误）：$($f.Name)" $f.FullName))
+        }
+    }
+
+    # —— SS1/SS2 非 PowerShell 脚本语法（scripts/ 下 .js/.mjs/.cjs/.py；不判 .ps1）——
+    # 两条回归约束（2026-12-16 当天实测）：
+    #   ① Get-ChildItem 用 -LiteralPath 时 -Include 静默不过滤，必须取全量再按扩展名自己筛；
+    #   ② 不能把探针塞进 python -c（PowerShell 5.1 会剥掉参数内双引号导致探针自己语法错），
+    #      落成 %TEMP% 下临时文件再运行，用完删；用 ast.parse 不在技能目录生 __pycache__。
+    $scriptDir = Join-Path $SkillDir 'scripts'
+    $ssFiles = @()
+    if (Test-Path -LiteralPath $scriptDir) {
+        $jsExt = @('.js', '.mjs', '.cjs')
+        $ssFiles = @(Get-ChildItem -LiteralPath $scriptDir -Recurse -File -ErrorAction SilentlyContinue |
+            Where-Object {
+                $ext = $_.Extension.ToLowerInvariant()
+                (($jsExt -contains $ext) -or ($ext -eq '.py')) -and
+                $_.FullName -notmatch '[\\/](node_modules|__pycache__|\.git)[\\/]' -and
+                $_.Length -le 512KB
+            })
+    }
+    if ($ssFiles.Count -gt 0) {
+        $nodeExe = Resolve-AuditBundledExe -Sub 'node\bin\node.exe'
+        $pyExe = Resolve-AuditBundledExe -Sub 'python\python.exe'
+        $hasPy = @($ssFiles | Where-Object { $_.Extension.ToLowerInvariant() -eq '.py' }).Count -gt 0
+        $pyProbeFile = $null
+        if ($pyExe -and $hasPy) {
+            $pyProbe = @'
+import ast, sys
+try:
+    ast.parse(open(sys.argv[1], encoding="utf-8-sig").read())
+except SyntaxError as e:
+    print("%s:%s: %s" % (e.lineno, e.offset, e.msg))
+    sys.exit(1)
+except Exception as e:
+    print("%s: %s" % (type(e).__name__, e))
+    sys.exit(2)
+'@
+            $pyProbeFile = Join-Path $env:TEMP ('skill-audit-ast-probe-' + $PID + '.py')
+            [System.IO.File]::WriteAllText($pyProbeFile, ($pyProbe -replace "`r`n", "`n"), (New-Object System.Text.UTF8Encoding($false)))
+        }
+        try {
+            foreach ($f in $ssFiles) {
+                $isPy = $f.Extension.ToLowerInvariant() -eq '.py'
+                if ($isPy) {
+                    if (-not $pyProbeFile) { continue }
+                    $out = & $pyExe $pyProbeFile $f.FullName 2>&1
+                } else {
+                    if (-not $nodeExe) { continue }
+                    $out = & $nodeExe --check $f.FullName 2>&1
+                }
+                $exit = $LASTEXITCODE
+                if ($exit -eq 0) { continue }
+                $brief = ((@($out) | ForEach-Object { ("$_").Trim() } | Where-Object { $_ }) -join ' | ')
+                if ($brief.Length -gt 200) { $brief = $brief.Substring(0, 200) + '…' }
+                $level = 'fail'
+                $head = $(if ($isPy) { '.py 语法解析失败（捆绑 python ast.parse）' } else { '.js/.mjs 语法解析失败（node --check）' })
+                if ($isPy -and $exit -ne 1) {
+                    $level = 'warn'
+                    $head = '.py 未能完成语法检查（非语法原因，只提示）'
+                }
+                [void]$findings.Add((New-Finding $(if ($isPy) { 'SS2' } else { 'SS1' }) $level ($head + '：' + $brief) $f.FullName))
+            }
+        }
+        finally {
+            if ($pyProbeFile -and (Test-Path -LiteralPath $pyProbeFile)) {
+                Remove-Item -LiteralPath $pyProbeFile -Force -ErrorAction SilentlyContinue
+            }
         }
     }
 
@@ -636,7 +732,7 @@ function Invoke-SkillAudit {
         status   = $status
         fails    = $fails
         warns    = $warns
-        scripts  = $ps1.Count
+        scripts  = $ps1.Count + $ssFiles.Count
         findings = @($findings)
     }
 }
